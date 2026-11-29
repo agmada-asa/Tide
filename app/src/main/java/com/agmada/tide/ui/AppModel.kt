@@ -2,6 +2,7 @@ package com.agmada.tide.ui
 
 import android.app.Application
 import android.content.ComponentName
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -16,10 +17,18 @@ import com.agmada.tide.data.Song
 import com.agmada.tide.data.TideRepo
 import com.agmada.tide.playback.PlaybackService
 import com.agmada.tide.playback.toMediaItem
+import com.agmada.tide.data.Incoming
 import com.google.common.util.concurrent.MoreExecutors
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class QueueItem(val index: Int, val song: Song)
 
@@ -38,11 +47,15 @@ data class NowState(
 )
 
 sealed interface Route {
-    data object Library : Route
-    data class Album(val key: String) : Route
-    data class Artist(val key: String) : Route
-    data class Playlist(val id: Long) : Route
-    data class Folder(val path: String) : Route
+    /** Browsing pages keep the floating bar; the rest (settings, imports, tidying) have it out of the way. */
+    val showsBar: Boolean get() = false
+
+    data object Library : Route { override val showsBar get() = true }
+    data object Search : Route { override val showsBar get() = true }
+    data class Album(val key: String) : Route { override val showsBar get() = true }
+    data class Artist(val key: String) : Route { override val showsBar get() = true }
+    data class Playlist(val id: Long) : Route { override val showsBar get() = true }
+    data class Folder(val path: String) : Route { override val showsBar get() = true }
     data class Import(val text: String = "") : Route
     data object Settings : Route
     data object Tidy : Route
@@ -64,6 +77,7 @@ sealed interface Sheet {
 class AppModel(app: Application) : AndroidViewModel(app) {
     val repo = TideRepo.get(app)
     private var controller: MediaController? = null
+    private val connected = CompletableDeferred<Unit>()
 
     private val _now = MutableStateFlow(NowState())
     val now: StateFlow<NowState> = _now
@@ -91,17 +105,35 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 controller = c
                 c.addListener(listener)
                 refresh()
+                connected.complete(Unit)
             }
         }, MoreExecutors.directExecutor())
         viewModelScope.launch { repo.library.collect { refresh() } }
     }
 
+    /** A page asks to scroll to its top when its item in the bar is tapped again. */
+    val scrollToTop = MutableSharedFlow<Tab>(extraBufferCapacity = 1)
+
     fun go(route: Route) { stack.add(route); nowPlayingOpen = false; queueOpen = false }
+
+    /** From the floating bar: back to the top of the stack on that page, or to the top of the page if already there. */
+    fun openTab(tab: Tab) {
+        if (stack.size > 1) stack.removeRange(1, stack.size)
+        else if (tab == libraryTab) scrollToTop.tryEmit(tab)
+        libraryTab = tab
+        nowPlayingOpen = false
+        queueOpen = false
+    }
+
+    val canGoBack: Boolean get() = sheet != null || queueOpen || nowPlayingOpen || stack.size > 1 || libraryTab != Tab.Songs
+
     fun back(): Boolean = when {
         sheet != null -> { sheet = null; true }
         queueOpen -> { queueOpen = false; true }
         nowPlayingOpen -> { nowPlayingOpen = false; true }
         stack.size > 1 -> { stack.removeAt(stack.lastIndex); true }
+        // Back from another page goes to Songs before it leaves the app.
+        libraryTab != Tab.Songs -> { libraryTab = Tab.Songs; true }
         else -> false
     }
 
@@ -130,6 +162,46 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             next = songAt(c.nextMediaItemIndex),
             source = source,
         )
+    }
+
+    /**
+     * Plays audio files opened from a file manager or shared from another app. Files already on the phone
+     * play from the library; ones from inside another app are saved to Music/Tide first.
+     */
+    fun open(uris: List<Uri>) = viewModelScope.launch {
+        val app = getApplication<Application>()
+        val library = repo.library.filterNotNull().first()
+        val found = withContext(Dispatchers.IO) { uris.map { Incoming.find(app, it, library) } }
+        val outside = found.filterIsInstance<Incoming.Found.Outside>()
+        if (outside.isNotEmpty()) toast = if (outside.size == 1) "Saving to Music/Tide…" else "Saving ${outside.size} files to Music/Tide…"
+        val copied = withContext(Dispatchers.IO) { outside.associateWith { Incoming.copyIn(app, it) } }
+        val newIds = copied.values.filterNotNull()
+        // The copies join the library on the next scan; wait for it rather than for Android's change notice.
+        val latest = if (newIds.isEmpty()) library else {
+            repo.rescan()
+            withTimeoutOrNull(20_000) { repo.library.filterNotNull().first { lib -> newIds.all { it in lib.byId } } } ?: repo.library.value ?: library
+        }
+        val songs = found.mapNotNull { f ->
+            when (f) {
+                is Incoming.Found.Song -> latest.byId[f.song.id] ?: f.song
+                is Incoming.Found.Outside -> copied[f]?.let { latest.byId[it] }
+                else -> null
+            }
+        }
+        val leftOut = found.count { it == Incoming.Found.LeftOut } + newIds.count { it !in latest.byId }
+        val failed = found.count { it == Incoming.Found.Unreadable } + copied.values.count { it == null }
+        toast = when {
+            failed > 0 && songs.isEmpty() -> if (uris.size == 1) "Couldn't open that file" else "Couldn't open those files"
+            leftOut > 0 && songs.isEmpty() -> "Tide leaves that out: it's a short clip or in a hidden folder. Change that in Settings."
+            failed + leftOut > 0 -> "Playing ${count(songs.size, "file")}; ${failed + leftOut} couldn't be opened"
+            newIds.isNotEmpty() -> if (newIds.size == 1) "Saved to Music/Tide" else "Saved ${newIds.size} files to Music/Tide"
+            else -> null
+        }
+        if (songs.isEmpty()) return@launch
+        connected.await()
+        stack.removeRange(1, stack.size)
+        play(songs, from = if (songs.size == 1) "Opened file" else "Opened files")
+        nowPlayingOpen = true
     }
 
     fun position(): Long = controller?.currentPosition ?: 0

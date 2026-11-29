@@ -15,8 +15,10 @@ import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -41,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.agmada.tide.data.Incoming
 import com.agmada.tide.ui.AlbumScreen
 import com.agmada.tide.ui.AppModel
 import com.agmada.tide.ui.ArtistScreen
@@ -50,13 +54,16 @@ import com.agmada.tide.ui.Glyph
 import com.agmada.tide.ui.Glyphs
 import com.agmada.tide.ui.ImportScreen
 import com.agmada.tide.ui.LibraryScreen
+import com.agmada.tide.ui.LocalBottomInset
 import com.agmada.tide.ui.MiniPlayer
 import com.agmada.tide.ui.NowPlaying
 import com.agmada.tide.ui.Pill
 import com.agmada.tide.ui.PlaylistScreen
 import com.agmada.tide.ui.QueueSheet
 import com.agmada.tide.ui.Route
+import com.agmada.tide.ui.SearchScreen
 import com.agmada.tide.ui.SettingsScreen
+import com.agmada.tide.ui.TabBar
 import com.agmada.tide.ui.SortOutScreen
 import com.agmada.tide.ui.TidyScreen
 import com.agmada.tide.ui.Sheets
@@ -95,9 +102,15 @@ class MainActivity : ComponentActivity() {
         handleShare(intent)
     }
 
-    /** "Share → Tide" from Spotify lands on the import page with the link filled in. */
+    /**
+     * Audio files opened from a file manager or shared from another app start playing.
+     * "Share → Tide" from Spotify lands on the import page with the link filled in.
+     */
     private fun handleShare(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
+        intent ?: return
+        val files = Incoming.uris(intent)
+        if (files.isNotEmpty()) { model.open(files); return }
+        if (intent.action != Intent.ACTION_SEND) return
         val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
         model.go(Route.Import(text))
     }
@@ -125,15 +138,18 @@ private fun App(model: AppModel) {
     val liked by model.repo.likedIds.collectAsState()
     val now by model.now.collectAsState()
 
-    BackHandler(enabled = model.sheet != null || model.queueOpen || model.nowPlayingOpen || model.stack.size > 1) { model.back() }
+    BackHandler(enabled = model.canGoBack) { model.back() }
 
+    val barShown = model.stack.last().showsBar
     // Each page keeps its scroll position while it's in the back stack.
     val pages = rememberSaveableStateHolder()
     Box(Modifier.fillMaxSize().background(p.bg)) {
         AnimatedContent(model.stack.last(), transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "route") { route ->
             val lib = library
+            CompositionLocalProvider(LocalBottomInset provides if (route.showsBar) 184.dp else 110.dp) {
             pages.SaveableStateProvider(route.toString()) { when (route) {
                 Route.Library -> LibraryScreen(model, lib, playlists, now)
+                Route.Search -> SearchScreen(model, lib, playlists, now)
                 is Route.Album -> lib?.let { AlbumScreen(model, it, route.key, now) }
                 is Route.Artist -> lib?.let { ArtistScreen(model, it, route.key, now) }
                 is Route.Folder -> lib?.let { FolderScreen(model, it, route.path, now) }
@@ -143,8 +159,18 @@ private fun App(model: AppModel) {
                 is Route.SortOut -> lib?.let { SortOutScreen(model, it, route.albumKey) }
                 Route.Tidy -> lib?.let { TidyScreen(model, it) }
             } }
+            }
         }
-        MiniPlayer(model, now, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp))
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
+            MiniPlayer(model, now)
+            AnimatedVisibility(
+                barShown,
+                enter = expandVertically(tween(220), expandFrom = Alignment.Top) + fadeIn(tween(220)),
+                exit = shrinkVertically(tween(180), shrinkTowards = Alignment.Top) + fadeOut(tween(140)),
+            ) {
+                TabBar(model, Modifier.padding(top = 8.dp))
+            }
+        }
         AnimatedVisibility(
             model.nowPlayingOpen && now.song != null,
             enter = slideInVertically(tween(320)) { it }, exit = slideOutVertically(tween(260)) { it },
@@ -153,6 +179,6 @@ private fun App(model: AppModel) {
         }
         BottomSheet(model.queueOpen, { model.queueOpen = false }) { QueueSheet(model, now) }
         Sheets(model, library, playlists)
-        Toast(model.toast) { model.toast = null }
+        Toast(model.toast, bottom = if (barShown && !model.nowPlayingOpen) 172.dp else 100.dp) { model.toast = null }
     }
 }

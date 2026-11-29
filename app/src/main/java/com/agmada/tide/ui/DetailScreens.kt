@@ -95,7 +95,7 @@ fun AlbumScreen(model: AppModel, library: Library, key: String, now: NowState) {
     val album = library.album(key) ?: return Gone(model)
     val discs = album.songs.map { it.disc }.distinct().size > 1
     val from = "Album · ${album.title}"
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalBottomInset.current)) {
         header(
             model, album.songs, from, album.title, album.artist,
             listOfNotNull(album.year.takeIf { it > 0 }?.toString(), count(album.songs.size, "song"), total(album.durationMs)).joinToString(" · "),
@@ -150,7 +150,7 @@ fun ArtistScreen(model: AppModel, library: Library, key: String, now: NowState) 
     val artist = library.artist(key) ?: return Gone(model)
     val songs = artist.songs.sortedWith(compareBy({ -(it.year) }, { Library.sortKey(it.album) }, { it.disc }, { it.track }))
     val from = "Artist · ${artist.name}"
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalBottomInset.current)) {
         header(
             model, songs, from, artist.name, null,
             listOfNotNull(artist.albums.count { !it.isSingle }.takeIf { it > 0 }?.let { count(it, "album") }, count(songs.size, "song")).joinToString(" · "),
@@ -177,7 +177,7 @@ fun PlaylistScreen(model: AppModel, list: PlaylistView, now: NowState) {
     val context = LocalContext.current
     val songs = list.songs
     val from = "Playlist · ${list.row.name}"
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalBottomInset.current)) {
         header(
             model, songs, from, list.row.name, list.row.subtitle,
             listOfNotNull(count(list.entries.size, "song"), songs.sumOf { it.durationMs }.takeIf { it > 0 }?.let(::total)).joinToString(" · "),
@@ -239,7 +239,7 @@ fun PlaylistScreen(model: AppModel, list: PlaylistView, now: NowState) {
 fun FolderScreen(model: AppModel, library: Library, path: String, now: NowState) {
     val folder = library.folders.firstOrNull { it.path == path } ?: return Gone(model)
     val from = "Folder · ${folder.name}"
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalBottomInset.current)) {
         header(model, folder.songs, from, folder.name, folder.path.trimEnd('/'), count(folder.songs.size, "song")) {
             Box(Modifier.size(150.dp).clip(RoundedCornerShape(Shape.radius)).background(p.surface), contentAlignment = Alignment.Center) {
                 Glyph(Glyphs.Folder, p.soft, 54.dp, stroke = 1.3f)

@@ -21,6 +21,8 @@ Most stock players trust every tag exactly as written, so one stray space or a "
 - **Several artists, one album.** "DJ Mykael V, 1995" is two people: the album shows on both artist pages, each name is tappable, and artist pages split into Albums, Singles and Appears on.
 - **Playlists saved as albums.** A playlist that a download tool tagged as one album by Various Artists is spotted. Tide keeps it as a playlist and finds each song's real album, from the Spotify link many tools leave in the file or from Apple's public iTunes search. You see the results before anything is saved.
 - **Tidy up** (Settings). Bins duplicate copies, moves every file into `Music/Artist/Album/NN Title.mp3` (or one folder) after saving playlist-like folders as playlists, and writes Tide's fixes into MP3 tags. Android asks before any file changes, and the audio itself is never rewritten. It does move and rename your files, so back up first if you care about the current layout.
+- **Open files from anywhere.** "Open with Tide" on an audio file in a file manager, or share one or more to Tide from another app, and it plays. A file already on the phone (in Downloads, say) plays from your library with its fixed-up tags. One that only exists inside another app is copied into `Music/Tide/` first, so it stays playable and can go in playlists.
+- Songs, Albums, Artists, Playlists and Folders are separate pages in a floating bar, each keeping its own scroll position. Tap the current page again to jump to its top.
 - Gapless playback with Media3, lock-screen and notification controls, a reorderable queue, a sleep timer, Liked songs, hidden folders, and short clips (voice notes, ringtones) left out by default.
 - Swipe the cover to peek at and skip to the next or previous song.
 
@@ -54,6 +56,7 @@ All under `app/src/main/java/com/agmada/tide/`:
 
 - `data/Tags.kt`, `data/Library.kt`: the forgiving tag logic and library builder (pure Kotlin, unit-tested)
 - `data/Scanner.kt`: MediaStore scan; `data/LibraryCache.kt`: the last scan, saved so Tide opens instantly; `data/Db.kt`, `data/TideRepo.kt`: playlists, edits and settings in Room
+- `data/Incoming.kt`: audio files opened in or shared to Tide, matched to the library or copied in
 - `data/Organiser.kt` (planning, unit-tested) and `data/Tidy.kt` (doing): Tidy up; `data/Id3.kt`: ID3v2.3/2.4 reader and rewriter
 - `importer/Spotify.kt`: Spotify link parsing and embed-page reader; `importer/AlbumFinder.kt`: a song's real album from Spotify or iTunes
 - `playback/`: the Media3 session service, saved queue and sleep timer

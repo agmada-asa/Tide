@@ -291,8 +291,8 @@ fun Field(
 }
 
 @Composable
-fun BoxScope.Toast(text: String?, onDone: () -> Unit) {
-    AnimatedVisibility(text != null, Modifier.align(Alignment.BottomCenter).padding(bottom = 100.dp), enter = fadeIn(), exit = fadeOut()) {
+fun BoxScope.Toast(text: String?, bottom: Dp = 100.dp, onDone: () -> Unit) {
+    AnimatedVisibility(text != null, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom), enter = fadeIn(), exit = fadeOut()) {
         Box(Modifier.widthIn(max = 320.dp).clip(CircleShape).background(p.fg).padding(horizontal = 18.dp, vertical = 11.dp)) {
             Text(text ?: "", color = p.bg, style = Type.small.copy(fontSize = 14.sp))
         }

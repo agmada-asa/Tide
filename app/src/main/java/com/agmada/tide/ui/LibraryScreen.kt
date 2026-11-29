@@ -2,9 +2,16 @@
 
 package com.agmada.tide.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +19,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,11 +41,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,7 +64,11 @@ import com.agmada.tide.data.PlaylistView
 import com.agmada.tide.data.Tags
 import kotlinx.coroutines.delay
 
-enum class Tab { Songs, Albums, Artists, Playlists, Folders }
+/** The library's pages, one per item in the floating bar. */
+enum class Tab(val glyph: Glyphs) { Songs(Glyphs.Note), Albums(Glyphs.Album), Artists(Glyphs.Artist), Playlists(Glyphs.Playlist), Folders(Glyphs.Folder) }
+
+/** Room a list leaves at its end so its last row clears the mini player and the floating bar. */
+val LocalBottomInset = staticCompositionLocalOf { 110.dp }
 
 enum class Sort(val label: String) { Title("A–Z"), Artist("Artist"), Added("Recently added"), Year("Year"), Count("Most songs") }
 
@@ -58,50 +78,31 @@ private val sortsFor = mapOf(
     Tab.Artists to listOf(Sort.Title, Sort.Count),
 )
 
+/** The page picked in the floating bar. Each page keeps its own scroll position. */
 @Composable
 fun LibraryScreen(model: AppModel, library: Library?, playlists: List<PlaylistView>, now: NowState) {
-    // Tab, sort and search live in the model so they're still there after visiting an album.
-    var tab by model::libraryTab
-    var query by model::libraryQuery
-    var sorts by model::librarySorts
-    var sortOpen by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
-    var lastTab by rememberSaveable { mutableStateOf(tab) }
-    LaunchedEffect(tab) { if (tab != lastTab && listState.firstVisibleItemIndex > 3) listState.scrollToItem(3); lastTab = tab }
+    val pages = rememberSaveableStateHolder()
+    AnimatedContent(model.libraryTab, transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(100)) }, label = "page") { tab ->
+        pages.SaveableStateProvider(tab.name) { LibraryPage(model, tab, library, playlists, now) }
+    }
+}
 
-    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 110.dp)) {
+@Composable
+private fun LibraryPage(model: AppModel, tab: Tab, library: Library?, playlists: List<PlaylistView>, now: NowState) {
+    // Sorts live in the model so they're still there after visiting an album.
+    var sorts by model::librarySorts
+    val listState = rememberLazyListState()
+    // Tapping the page you're already on scrolls it back to the top.
+    LaunchedEffect(tab) { model.scrollToTop.collect { if (it == tab) listState.animateScrollToItem(0) } }
+
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = LocalBottomInset.current)) {
         item(key = "header") {
-            Row(Modifier.statusBarsPadding().padding(start = 20.dp, end = 10.dp, top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Library", style = Type.display, modifier = Modifier.weight(1f))
-                sortsFor[tab]?.let { options ->
-                    Box {
-                        IconButton(Glyphs.Sort, { sortOpen = true })
-                        DropdownMenu(
-                            sortOpen, { sortOpen = false },
-                            shape = RoundedCornerShape(20.dp), containerColor = p.surface,
-                        ) {
-                            options.forEach { option ->
-                                val selected = sorts[tab] == option
-                                Row(
-                                    Modifier.width(200.dp).clickable { sorts = sorts + (tab to option); sortOpen = false }.padding(horizontal = 18.dp, vertical = 13.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(option.label, color = if (selected) p.fg else p.soft, modifier = Modifier.weight(1f))
-                                    if (selected) Glyph(Glyphs.Check, p.accent, 18.dp)
-                                }
-                            }
-                        }
-                    }
-                }
+            Row(Modifier.statusBarsPadding().padding(start = 20.dp, end = 10.dp, top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tab.name, style = Type.display, modifier = Modifier.weight(1f))
+                IconButton(Glyphs.Search, { model.go(Route.Search) })
+                sortsFor[tab]?.let { options -> SortMenu(options, sorts.getValue(tab)) { sorts = sorts + (tab to it) } }
                 IconButton(Glyphs.Settings, { model.go(Route.Settings) })
             }
-        }
-        item(key = "search") {
-            Field(
-                query, { query = it }, "Songs, artists, albums",
-                Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp), glyph = Glyphs.Search,
-                trailing = { if (query.isNotEmpty()) IconButton(Glyphs.Close, { query = "" }, tint = p.muted, size = 36.dp, iconSize = 18.dp) },
-            )
         }
         if (library == null) {
             item {
@@ -112,16 +113,7 @@ fun LibraryScreen(model: AppModel, library: Library?, playlists: List<PlaylistVi
             }
             return@LazyColumn
         }
-        if (query.isNotBlank()) {
-            searchResults(model, library, playlists, query, now)
-            return@LazyColumn
-        }
-        item(key = "chips") {
-            LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 14.dp, bottom = 4.dp)) {
-                items(Tab.entries) { t -> Chip(t.name, t == tab, { tab = t }) }
-            }
-        }
-        if (library.songs.isEmpty()) {
+        if (library.songs.isEmpty() && tab != Tab.Playlists) {
             item { Empty("No music on this phone yet", "Tide shows every song Android can see. Short clips and hidden folders are left out; change that in Settings.") }
             return@LazyColumn
         }
@@ -131,6 +123,75 @@ fun LibraryScreen(model: AppModel, library: Library?, playlists: List<PlaylistVi
             Tab.Artists -> artists(model, library, sorts.getValue(Tab.Artists))
             Tab.Playlists -> playlists(model, playlists)
             Tab.Folders -> folders(model, library)
+        }
+    }
+}
+
+@Composable
+private fun SortMenu(options: List<Sort>, current: Sort, onPick: (Sort) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(Glyphs.Sort, { open = true })
+        DropdownMenu(open, { open = false }, shape = RoundedCornerShape(20.dp), containerColor = p.surface) {
+            options.forEach { option ->
+                Row(
+                    Modifier.width(200.dp).clickable { onPick(option); open = false }.padding(horizontal = 18.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(option.label, color = if (option == current) p.fg else p.soft, modifier = Modifier.weight(1f))
+                    if (option == current) Glyph(Glyphs.Check, p.accent, 18.dp)
+                }
+            }
+        }
+    }
+}
+
+/** Search across the whole library, from the search button on any page. */
+@Composable
+fun SearchScreen(model: AppModel, library: Library?, playlists: List<PlaylistView>, now: NowState) {
+    var query by model::libraryQuery
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (query.isEmpty()) runCatching { focus.requestFocus() } }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalBottomInset.current)) {
+        item(key = "header") {
+            Row(Modifier.statusBarsPadding().padding(start = 10.dp, end = 20.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(Glyphs.Back, { model.back() }, iconSize = 24.dp)
+                Spacer(Modifier.width(6.dp))
+                Field(
+                    query, { query = it }, "Songs, artists, albums", Modifier.weight(1f), glyph = Glyphs.Search, focus = focus,
+                    trailing = { if (query.isNotEmpty()) IconButton(Glyphs.Close, { query = "" }, tint = p.muted, size = 36.dp, iconSize = 18.dp) },
+                )
+            }
+        }
+        if (library != null && query.isNotBlank()) searchResults(model, library, playlists, query, now)
+    }
+}
+
+/** The floating bar that switches between the library's pages. */
+@Composable
+fun TabBar(model: AppModel, modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = 10.dp).height(62.dp)
+            .shadow(if (p.dark) 18.dp else 10.dp, RoundedCornerShape(Shape.radius), ambientColor = Color.Black, spotColor = Color.Black)
+            .clip(RoundedCornerShape(Shape.radius)).background(p.surface).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Tab.entries.forEach { tab ->
+            val selected = tab == model.libraryTab
+            val tint by animateColorAsState(if (selected) p.fg else p.muted, label = "tab tint")
+            val pill by animateColorAsState(if (selected) p.faint else Color.Transparent, label = "tab pill")
+            Column(
+                Modifier.weight(1f).fillMaxHeight().clickable(remember { MutableInteractionSource() }, null) { model.openTab(tab) }
+                    .semantics { role = Role.Tab; this.selected = selected },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Box(Modifier.width(46.dp).height(28.dp).clip(CircleShape).background(pill), contentAlignment = Alignment.Center) {
+                    Glyph(tab.glyph, tint, 21.dp)
+                }
+                Text(tab.name, style = Type.tiny.copy(fontSize = 11.sp), color = tint, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+            }
         }
     }
 }
